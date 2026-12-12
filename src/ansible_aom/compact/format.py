@@ -601,6 +601,51 @@ def format_host_rows(
     return out
 
 
+def _clip_host_rows(
+    lines: list[str],
+    limit: int,
+    *,
+    colorize: bool = False,
+    ascii_mode: bool = False,
+) -> list[str]:
+    """Trim a host table to at most ``limit`` terminal lines.
+
+    The renderer budgets the live bottom panel against the terminal
+    height. When the tree + status bar leave less room than the full
+    host table needs, the table is clipped here instead of overflowing
+    (an overflowing panel scrolls the screen on every repaint and leaks
+    duplicate copies into scrollback).
+
+    The header row (``lines[0]``) is always preserved. When rows are
+    dropped, the final output line becomes an explicit ``… and N more
+    hosts`` footer so the truncation is visible rather than silent.
+
+    Args:
+        lines: Full host table — header first, then one row per host.
+        limit: Maximum lines to emit (including header and footer).
+        colorize: Dim the footer to match the rest of the secondary UI.
+        ascii_mode: Use ``...`` instead of the Unicode ellipsis.
+
+    Returns:
+        A list of at most ``limit`` lines. Empty when ``limit <= 0``.
+    """
+    if limit <= 0 or not lines:
+        return []
+    if len(lines) <= limit:
+        return list(lines)
+
+    header, data = lines[0], lines[1:]
+    if limit == 1:
+        return [header]
+
+    # Reserve the last output line for the footer.
+    kept = limit - 2
+    dropped = len(data) - kept
+    ellipsis = "..." if ascii_mode else "…"
+    footer = _wrap(f"{ellipsis} and {dropped} more hosts", _DIM, colorize)
+    return [header, *data[:kept], footer]
+
+
 def _count_cell(value: int, *, width: int, color: str, colorize: bool) -> str:
     """Right-align ``value`` in a fixed-width cell; dim zero values.
 

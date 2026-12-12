@@ -244,3 +244,63 @@ def test_failed_task_suffix_clears_after_later_skip() -> None:
     assert row.counts[Status.SKIPPED] == 1
     plain = _strip_sgr(format_host_rows(p, width=120, colorize=False)[1])
     assert "idle" in plain.lower(), plain
+
+
+# --- Host-table height clipping -------------------------------------------
+# The live bottom panel must never exceed the terminal height, or each
+# repaint scrolls the screen and pushes duplicate panel fragments into
+# scrollback. ``_clip_host_rows`` keeps the header, trims host rows to a
+# limit, and replaces the tail with an explicit "N more hosts" footer so
+# the truncation is visible rather than silent.
+from ansible_aom.compact.format import _clip_host_rows  # noqa: E402
+
+
+def _host_table(n_hosts: int) -> list[str]:
+    return ["host  ok  changed  failed  on"] + [
+        f"web{i}  {i}  0  0  (idle)" for i in range(1, n_hosts + 1)
+    ]
+
+
+def test_clip_host_rows_is_noop_when_it_fits() -> None:
+    lines = _host_table(3)
+    assert _clip_host_rows(lines, limit=len(lines)) == lines
+    assert _clip_host_rows(lines, limit=99) == lines
+
+
+def test_clip_host_rows_keeps_header_and_adds_footer() -> None:
+    lines = _host_table(10)  # header + 10 rows = 11 lines
+    out = _clip_host_rows(lines, limit=5)
+    assert len(out) == 5
+    assert out[0] == lines[0], "header must stay first"
+    assert "more hosts" in _strip_sgr(out[-1])
+    # kept rows = limit - 2 = 3; dropped = 10 - 3 = 7
+    assert "7" in _strip_sgr(out[-1])
+
+
+def test_clip_host_rows_limit_one_keeps_only_header() -> None:
+    lines = _host_table(4)
+    out = _clip_host_rows(lines, limit=1)
+    assert out == [lines[0]]
+
+
+def test_clip_host_rows_limit_two_is_header_plus_footer() -> None:
+    lines = _host_table(4)
+    out = _clip_host_rows(lines, limit=2)
+    assert len(out) == 2
+    assert out[0] == lines[0]
+    assert "more hosts" in _strip_sgr(out[1])
+
+
+def test_clip_host_rows_zero_or_negative_is_empty() -> None:
+    lines = _host_table(4)
+    assert _clip_host_rows(lines, limit=0) == []
+    assert _clip_host_rows(lines, limit=-3) == []
+
+
+def test_clip_host_rows_footer_colour_is_zero_width_safe() -> None:
+    """The footer may be dimmed; its SGR must not count as visible width."""
+    lines = _host_table(10)
+    out = _clip_host_rows(lines, limit=4, colorize=True)
+    footer = _strip_sgr(out[-1])
+    assert footer.startswith("…") or footer.startswith("...")
+    assert len(footer) <= 40

@@ -27,7 +27,7 @@ import shutil
 import time
 from typing import TYPE_CHECKING, cast
 
-from ansible_aom.compact.display import Display
+from ansible_aom.compact.display import _PANEL_LOG_RESERVE_ROWS, Display, _row_count
 from ansible_aom.compact.exit_code import determine_exit_code  # noqa: F401 — re-export
 from ansible_aom.compact.format import (
     _BOLD,  # noqa: F401 — re-export
@@ -41,6 +41,7 @@ from ansible_aom.compact.format import (
     _RESET,  # noqa: F401 — re-export
     _SGR_RE,  # noqa: F401 — re-export
     _YELLOW,
+    _clip_host_rows,
     _color_enabled,
     _compute_mode_label,
     _compute_tree_budget,
@@ -174,6 +175,12 @@ _PANEL_TICK_REFRESH_S = 0.25
 # five runner_on_ok within microseconds) without burning CPU, but lets
 # the next render proceed as soon as the burst settles.
 _PANEL_DIRTY_COALESCE_S = 0.05
+
+# The live bottom panel must fit the terminal or it scrolls on every
+# repaint, pushing duplicate copies into scrollback that the cursor-up
+# rewind can never reclaim. Keep at least this many lines for the host
+# table when the tree would otherwise consume the whole panel.
+_HOST_TABLE_MIN_ROWS = 3
 
 
 def _extract_error_msg(result: dict) -> str:
@@ -923,12 +930,34 @@ class CompactRenderer:
             self._projection = TreeProjection.from_run_state(self._state)
         projection = self._projection
         cols, rows = shutil.get_terminal_size((80, 24))
+        # Budget the *whole* panel against the terminal height, not just
+        # the tree. An over-tall panel scrolls the screen on every
+        # repaint; the scrolled-off rows are unreachable by the rewind
+        # and accumulate in scrollback as duplicated frames.
+        panel_capacity = max(1, rows - _PANEL_LOG_RESERVE_ROWS)
+        status_rows = _row_count(status_bar, cols)
+        available = max(0, panel_capacity - status_rows)
+
         active_hosts = sum(1 for s in host_statuses.values() if s == Status.RUNNING)
-        budget = _compute_tree_budget(rows, active_hosts)
         # Spinner frame derived from wall clock so the running glyph
         # actually animates between renders. 4 FPS matches the panel
         # refresh budget — anything faster would tear past the throttle.
         frame = int(now * 4)
+
+        host_full: list[str] = []
+        if projection.is_host_summary_visible():
+            host_full = format_host_rows(
+                projection,
+                width=cols,
+                ascii_mode=self._ascii_mode,
+                colorize=self._colorize,
+                animation_frame=frame,
+            )
+        # Give the host table a floor so a multi-host run doesn't lose it
+        # entirely on a short terminal, then let the tree use what's left
+        # (still capped by its normal row-based budget).
+        host_floor = min(len(host_full), _HOST_TABLE_MIN_ROWS)
+        budget = min(_compute_tree_budget(rows, active_hosts), max(0, available - host_floor))
         tree_lines = format_tree_block(
             projection,
             budget=budget,
@@ -937,15 +966,15 @@ class CompactRenderer:
             colorize=self._colorize,
             animation_frame=frame,
         )
-        host_lines: list[str] = []
-        if projection.is_host_summary_visible():
-            host_lines = format_host_rows(
-                projection,
-                width=cols,
-                ascii_mode=self._ascii_mode,
-                colorize=self._colorize,
-                animation_frame=frame,
-            )
+        # The tree usually renders fewer lines than its budget; hand the
+        # remainder to the host table, clipping it if it still overflows.
+        host_room = max(0, available - len(tree_lines))
+        host_lines = _clip_host_rows(
+            host_full,
+            host_room,
+            colorize=self._colorize,
+            ascii_mode=self._ascii_mode,
+        )
 
         # Status bar is the BOTTOM line so it stays anchored where the
         # user's eye expects a status line. Tree + host rows render
