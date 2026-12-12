@@ -213,9 +213,11 @@ class HostRow:
     the host is idle (between tasks) or after the run finishes.
 
     `failed_task` / `failed_status` carry the name and status of the most
-    recent terminal failure on this host (FAILED or UNREACHABLE). They
-    are set only when the host is not currently RUNNING — a running task
-    always takes display precedence over a past failure.
+    recent terminal failure on this host (FAILED or UNREACHABLE), but only
+    while it is the host's latest terminal result: a later OK/CHANGED/
+    SKIPPED clears them. They are set only when the host is not currently
+    RUNNING — a running task always takes display precedence over a past
+    failure.
     """
 
     hostname: str
@@ -276,10 +278,10 @@ def _leaf_visible(hs: HostRunState) -> bool:
     """Host-leaf visibility under a running task.
 
     RUNNING leaves are the tree's payload; FAILED/UNREACHABLE leaves
-    stay visible because a failure is the actionable signal (mirrors
-    the failed-task keep-visible rule in ``_classify``). OK/CHANGED/
-    SKIPPED hosts drop off — their result lines already streamed to
-    the log above the panel and the task-line summary counts them.
+    also stay visible while other hosts still run the task, because a
+    failure is the actionable signal. OK/CHANGED/SKIPPED hosts drop off
+    — their result lines already streamed to the log above the panel and
+    the task-line summary counts them.
     """
     return hs.status in (Status.RUNNING, Status.FAILED, Status.UNREACHABLE)
 
@@ -914,6 +916,14 @@ class TreeProjection:
                         counts[hostname][effective] = counts[hostname].get(effective, 0) + 1
                         if effective in (Status.FAILED, Status.UNREACHABLE):
                             failed[hostname] = (task.name, effective)
+                        else:
+                            # A later terminal result supersedes an older
+                            # failure: once the host has moved on (ok /
+                            # changed / skipped), the "on" column must show
+                            # the current state — not resurrect the old
+                            # failed task name (issue #95). The failure is
+                            # still counted in ``failed`` above.
+                            failed.pop(hostname, None)
 
         rows: list[HostRow] = []
         for hostname in order:
@@ -2571,26 +2581,6 @@ class TreeProjection:
         def _task_identity(task: TaskRunState) -> str:
             return task.task_id or task.name
 
-        latest_task = next(reversed(play.tasks.values())) if play.tasks else None
-        latest_task_id = _task_identity(latest_task) if latest_task else None
-        has_running_tasks = any(
-            any(hs.status == Status.RUNNING for hs in t.hosts.values())
-            or (not t.hosts and t.status == Status.RUNNING)
-            for t in play.tasks.values()
-        )
-        # A play is superseded when a later play has already started
-        # running tasks.  Once the playbook moves past this play, the
-        # TC-329 failure-retention rule should no longer pin tasks here.
-        play_is_superseded = False
-        play_ids = list(self._state.plays)
-        try:
-            play_pos = play_ids.index(play.play_id)
-            play_is_superseded = any(
-                self._state.plays[pid].tasks for pid in play_ids[play_pos + 1 :]
-            )
-        except ValueError:
-            pass
-
         def _classify(runtime: TaskRunState | None, entry: TaskDefinition | None = None) -> str:
             """Return ``"running"`` / ``"pending"`` / ``"completed"``.
 
@@ -2633,20 +2623,6 @@ class TreeProjection:
             # not yet reached or passed this task.
             if runtime.task_id and not task_complete_on_all_targets(self._state, runtime.task_id):
                 return "running"
-            # A task with at least one FAILED or UNREACHABLE host stays visible
-            # in the tree while no further task has started or is running,
-            # so the user can see the failure summary during the gap (TC-329).
-            # Once the next task starts — or a later play begins — it drops off.
-            if (
-                not has_running_tasks
-                and not play_is_superseded
-                and _task_identity(runtime) == latest_task_id
-            ):
-                if any(
-                    _effective_status(hs) in (Status.FAILED, Status.UNREACHABLE)
-                    for hs in runtime.hosts.values()
-                ):
-                    return "running"
             return "completed"
 
         def _pick_runtime(
