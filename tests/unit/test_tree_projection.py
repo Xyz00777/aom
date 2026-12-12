@@ -446,6 +446,57 @@ class TestHostRows:
         assert rows["web1"].failed_task == "Install nginx"
         assert rows["web1"].failed_status == Status.FAILED
 
+    def test_later_terminal_result_clears_failed_task(self):
+        """A failure stops being reported once a later task finishes on the
+        host; ``(idle)`` is shown instead of resurrecting the old failure."""
+        state = RunState(playbook="site.yml")
+        state.handle_event({"_event": "v2_playbook_on_start", "_timestamp": "2026-04-20T10:00:00Z"})
+        state.handle_event(
+            {
+                "_event": "v2_playbook_on_play_start",
+                "_timestamp": "2026-04-20T10:00:01Z",
+                "play": {"id": "p1", "name": "Deploy"},
+            }
+        )
+        state.handle_event(
+            {
+                "_event": "v2_playbook_on_task_start",
+                "_timestamp": "2026-04-20T10:00:02Z",
+                "task": {"id": "t1", "name": "Install nginx"},
+                "play": {"id": "p1"},
+            }
+        )
+        state.handle_event(
+            {
+                "_event": "v2_runner_on_failed",
+                "_timestamp": "2026-04-20T10:00:05Z",
+                "task": {"id": "t1", "name": "Install nginx"},
+                "hosts": {"web1": {"failed": True, "msg": "boom"}},
+            }
+        )
+        state.handle_event(
+            {
+                "_event": "v2_playbook_on_task_start",
+                "_timestamp": "2026-04-20T10:00:06Z",
+                "task": {"id": "t2", "name": "Configure app"},
+                "play": {"id": "p1"},
+            }
+        )
+        state.handle_event(
+            {
+                "_event": "v2_runner_on_ok",
+                "_timestamp": "2026-04-20T10:00:07Z",
+                "task": {"id": "t2", "name": "Configure app"},
+                "hosts": {"web1": {"changed": False}},
+            }
+        )
+        p = TreeProjection.from_run_state(state)
+        rows = {r.hostname: r for r in p.host_rows()}
+        assert rows["web1"].current_task is None
+        assert rows["web1"].failed_task is None
+        assert rows["web1"].failed_status is None
+        assert rows["web1"].counts == {Status.FAILED: 1, Status.OK: 1}
+
 
 class TestTreeLinesBasic:
     def _running_task_state(self) -> RunState:
@@ -539,7 +590,7 @@ class TestTreeLinesBasic:
     def test_failed_host_leaf_stays_visible_while_others_run(self):
         # FAILED/UNREACHABLE leaves must survive the running-only
         # filter — a failure is the actionable signal the tree exists
-        # for (mirrors the failed-task keep-visible rule in _classify).
+        # for while the task is still in flight.
         state = self._running_task_state()
         state.handle_event(
             {

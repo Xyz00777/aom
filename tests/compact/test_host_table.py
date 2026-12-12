@@ -204,4 +204,43 @@ def test_failed_host_shows_X_in_ascii_mode() -> None:
     p = TreeProjection.from_run_state(state)
     rows = format_host_rows(p, width=120, ascii_mode=True, colorize=False)
     plain = _strip_sgr(rows[1])
-    assert "X Start service" in plain, plain
+    assert "X Start service" in plain
+
+
+def test_failed_task_suffix_clears_after_later_ok() -> None:
+    """A failure is only surfaced while it is the host's latest result.
+
+    Once a later task completes on the host (here: ok), the ``on`` column
+    must fall back to ``(idle)`` instead of resurrecting the old failure
+    (issue #95).  The ``failed`` count still records the failure.
+    """
+    state = _state(["web1"])
+    _add_results(state, "web1", failed=1)
+    _add_results(state, "web1", ok=2)
+    p = TreeProjection.from_run_state(state)
+
+    row = {r.hostname: r for r in p.host_rows()}["web1"]
+    assert row.failed_task is None
+    assert row.failed_status is None
+    assert row.counts[Status.FAILED] == 1
+    assert row.counts[Status.OK] == 2
+
+    plain = _strip_sgr(format_host_rows(p, width=120, colorize=False)[1])
+    assert "idle" in plain.lower(), plain
+    assert "t-web1" not in plain, plain
+
+
+def test_failed_task_suffix_clears_after_later_skip() -> None:
+    """Skips are terminal results too: after a failed host is dropped and
+    every follow-up task reports ``skipped``, the row shows ``(idle)``."""
+    state = _state(["web1"])
+    _add_results(state, "web1", failed=1)
+    _add_results(state, "web1", skipped=1)
+    p = TreeProjection.from_run_state(state)
+
+    row = {r.hostname: r for r in p.host_rows()}["web1"]
+    assert row.failed_task is None
+    assert row.counts[Status.FAILED] == 1
+    assert row.counts[Status.SKIPPED] == 1
+    plain = _strip_sgr(format_host_rows(p, width=120, colorize=False)[1])
+    assert "idle" in plain.lower(), plain

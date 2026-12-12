@@ -2024,25 +2024,21 @@ class TestStickyFallbackTreeRender:
         assert "play: Install deps" not in play_labels2, "Completed Play 1 must stay filtered"
 
 
-class TestFailedTaskRemainsVisible:
-    """Regression guard: a task with at least one FAILED or UNREACHABLE host
-    must remain visible in the tree after all hosts reach terminal status.
+class TestFailedTaskDropsFromTree:
+    """A task that has reached terminal status drops out of the live tree,
+    even when some of its hosts FAILED or were UNREACHABLE.
 
-    The user's complaint: "I still don't see anything also no changes and
-    failures" — after the last runner event for a task arrives, _classify
-    returns "completed" because no host is RUNNING anymore, and the entire
-    task row (with its failure detail) is dropped from the tree. Combined
-    with ``--hide-state ok``, the streaming log also omits the ok: line, so
-    the user sees nothing for the task at all.
-
-    A task with failures should be visible long enough for the user to see
-    the failure — at minimum, until the NEXT task starts.
+    The tree shows what is *currently in flight*, not history.  Keeping a
+    completed-failed task pinned made the panel look "stuck" on the failure
+    long after the play moved on (issue #95).  The failure itself remains
+    visible elsewhere: the host table's ``failed`` count / ``on`` column
+    while it is the host's most recent result, the streaming ``fatal:``
+    line, and the final ``FAILED: <host> — <task>`` recap.
     """
 
-    def test_failed_task_with_mixed_terminal_hosts_remains_in_tree(self) -> None:
-        """TC-329: A task whose hosts all reached terminal status (1 failed,
-        1 ok) must still appear in the tree with its failure count visible
-        while no further task has started."""
+    def test_failed_task_with_mixed_terminal_hosts_drops_from_tree(self) -> None:
+        """A task whose hosts all reached terminal status (1 failed, 1 ok)
+        must disappear from the tree; no host is still running it."""
         from datetime import datetime, timezone
 
         defs = [
@@ -2111,14 +2107,14 @@ class TestFailedTaskRemainsVisible:
         now = datetime(2026, 5, 22, 10, 0, 6, tzinfo=timezone.utc)
         lines = p.tree_lines(budget=25, now=now)
         task_labels = [ln.label for ln in lines if ln.kind == "task"]
-        assert any("Install nginx" in lbl for lbl in task_labels), (
-            f"Install nginx (with failed web1) must remain in tree while no "
-            f"next task has started; got task labels: {task_labels}"
+        assert not any("Install nginx" in lbl for lbl in task_labels), (
+            f"Install nginx is terminal (1 failed, 1 ok) and must drop from "
+            f"the tree; got task labels: {task_labels}"
         )
 
-    def test_unreachable_task_with_mixed_terminal_hosts_remains_in_tree(self) -> None:
-        """TC-330: A task whose hosts all reached terminal status (1
-        unreachable, 1 ok) must still appear in the tree."""
+    def test_unreachable_task_with_mixed_terminal_hosts_drops_from_tree(self) -> None:
+        """A task whose hosts all reached terminal status (1 unreachable,
+        1 ok) must disappear from the tree; no host is still running it."""
         from datetime import datetime, timezone
 
         defs = [
@@ -2184,15 +2180,15 @@ class TestFailedTaskRemainsVisible:
         now = datetime(2026, 5, 22, 10, 0, 6, tzinfo=timezone.utc)
         lines = p.tree_lines(budget=25, now=now)
         task_labels = [ln.label for ln in lines if ln.kind == "task"]
-        assert any("Install nginx" in lbl for lbl in task_labels), (
-            f"Install nginx (with unreachable web1) must remain in tree; "
-            f"got task labels: {task_labels}"
+        assert not any("Install nginx" in lbl for lbl in task_labels), (
+            f"Install nginx is terminal (1 unreachable, 1 ok) and must "
+            f"drop from the tree; got task labels: {task_labels}"
         )
 
     def test_failed_task_drops_when_later_play_starts(self) -> None:
         """A failed task from a prior play must NOT stay pinned once a
-        subsequent play has started running tasks.  The playbook moved on;
-        the TC-329 retention is only for the intra-play gap."""
+        subsequent play has started running tasks.  The playbook moved on,
+        and terminal tasks are never retained in the tree."""
         from datetime import datetime, timezone
 
         defs = [

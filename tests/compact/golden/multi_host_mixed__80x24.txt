@@ -20,7 +20,7 @@ ok: [web3] (15.0s)
 [10:00:45] Deploy application — 15.0s (45.0s)  (1 unreachable, 1 changed, 1 ok)
 host  ok  changed  skipped  failed  unreachable  on
 web1   1        1        0       0            1  O Deploy application
-web2   1        1        0       1            0  X Configure firewall
+web2   1        1        0       1            0  (idle)
 web3   2        0        1       0            0  (idle)
 site.yml | 2/3 hosts | 3/3 tasks | *4 +2 o1 X1 O1 | 0:00:00 X failed
   FAILED: web2 — Configure firewall
