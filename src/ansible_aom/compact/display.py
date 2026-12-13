@@ -40,6 +40,10 @@ MINIMUM_COLUMNS = 80
 # a plain log-only stream — see R4 in .sisyphus/notepads/plans/robustness.md.
 MINIMUM_SIZE = (MINIMUM_COLUMNS, MINIMUM_LINES)
 
+# The live status block is capped to this many rows below the terminal
+# height, leaving one row for the log stream above it.
+_PANEL_LOG_RESERVE_ROWS = 1
+
 # Maximum status redraws per second. Bursts of state events get coalesced
 # into the most-recent content; the next eligible update flushes whatever
 # the latest state happens to be. Matches Rich Live's old refresh_per_second=4.
@@ -166,6 +170,13 @@ class Display:
         # Monotonic timestamp of the last frame that carried log lines.
         # 0.0 means "never" — the next print_log flushes immediately.
         self._last_log_flush_time = 0.0
+        # Terminal width of the last frame and the exact content that was
+        # drawn. On resize a modern terminal reflows the previous block,
+        # so its height must be re-measured at the new width before the
+        # next rewind (otherwise the cursor lands below the real top and
+        # leaves a stale fragment behind).
+        self._last_width: int | None = None
+        self._last_rendered = ""
 
     def start(self, force_size: tuple[int, int] | None = None) -> None:
         """Begin owning the bottom of the terminal.
@@ -209,6 +220,7 @@ class Display:
         # Wipe whatever status block is currently visible so the user's
         # shell prompt doesn't appear on top of leftover content. Any
         # buffered log lines ride along into scrollback first.
+        self._refresh_prev_rows(self._current_size(None)[0])
         frame = (
             _BSU
             + self._rewind_status()
@@ -267,6 +279,7 @@ class Display:
             # dark, carrying any buffered log lines into the wipe frame
             # so they land in scrollback instead of being dropped.
             if self._is_running:
+                self._refresh_prev_rows(cols)
                 frame = (
                     _BSU
                     + self._rewind_status()
@@ -317,11 +330,11 @@ class Display:
             # Status write throttled — but stale pending logs still owe
             # the user a frame (which carries the latest content anyway).
             if self._pending_logs and self._log_flush_due(now):
-                self._write_frame(now)
+                self._write_frame(now, force_size)
                 self._last_status_update_time = now
             return
 
-        self._write_frame(now)
+        self._write_frame(now, force_size)
         self._last_status_update_time = now
 
     def print_log(self, message: str) -> None:
@@ -374,23 +387,52 @@ class Display:
         self._pending_logs = []
         return logs
 
-    def _write_frame(self, now: float) -> None:
-        """One synchronized frame: pending logs, then the status block."""
+    def _write_frame(self, now: float, force_size: tuple[int, int] | None = None) -> None:
+        """One synchronized frame: pending logs, then the status block.
+
+        The status block is capped to the visible screen height. A block
+        taller than the terminal scrolls on every repaint, and the rows
+        pushed into scrollback can never be reclaimed by a cursor-up
+        rewind — they accumulate as duplicated frames.
+        """
+        if force_size is not None:
+            cols, rows = force_size
+        else:
+            cols = _terminal_width()
+            rows = self._current_size(None)[1]
+        self._refresh_prev_rows(cols)
         logs = self._drain_pending_logs()
         rendered = self._content
-        new_rows = _row_count(rendered, _terminal_width())
+        max_rows = max(1, rows - _PANEL_LOG_RESERVE_ROWS)
+        if _row_count(rendered, cols) > max_rows:
+            rendered = _clip_to_last_rows(rendered, max_rows, cols)
+        new_rows = _row_count(rendered, cols)
         frame = _BSU + self._rewind_status() + _CLEAR_TO_EOS + logs + rendered + _ESU
         sys.stdout.write(frame)
         sys.stdout.flush()
         self._status_rows = new_rows
+        self._last_rendered = rendered
+        self._last_width = cols
         if logs:
             self._last_log_flush_time = now
+
+    def _refresh_prev_rows(self, width: int) -> None:
+        """Re-measure the previously drawn block after a width change.
+
+        Terminals reflow wrapped lines on resize, so the row count
+        recorded when the block was drawn no longer describes its height.
+        Recomputing at the current width keeps the rewind on the block's
+        real first row.
+        """
+        if self._last_width is not None and width != self._last_width and self._last_rendered:
+            self._status_rows = _row_count(self._last_rendered, width)
 
     def clear(self) -> None:
         """Erase the status content (but leave the display running)."""
         self._content = ""
         if not self._is_tty or not self._is_running or self._degraded:
             return
+        self._refresh_prev_rows(self._current_size(None)[0])
         frame = _BSU + self._rewind_status() + _CLEAR_TO_EOS + self._drain_pending_logs() + _ESU
         sys.stdout.write(frame)
         sys.stdout.flush()
@@ -478,6 +520,32 @@ def _row_count(text: str, width: int) -> int:
     if not text:
         return 0
     lines = text.split("\n")
+    # A trailing newline produces an empty final element ("abc\n" -> ["abc", ""]).
+    return _count_rows(lines, width)
+
+
+def _clip_to_last_rows(text: str, max_rows: int, width: int) -> str:
+    """Keep only the bottom ``max_rows`` rendered rows of ``text``.
+
+    The status bar is the last line, so dropping from the top preserves
+    the most important content when content somehow exceeds the screen.
+    A single line that still wraps past ``max_rows`` is returned as-is —
+    the production renderer keeps every line within the terminal width,
+    so this is a last-resort guard, not a general-purpose truncator.
+    """
+    if not text or max_rows <= 0:
+        return ""
+    lines = text.split("\n")
+    start = 0
+    while start < len(lines) - 1 and _count_rows(lines[start:], width) > max_rows:
+        start += 1
+    return "\n".join(lines[start:])
+
+
+def _count_rows(lines: list[str], width: int) -> int:
+    """Row total for already-split logical lines (see :func:`_row_count`)."""
+    if not lines:
+        return 0
     # A trailing newline produces an empty final element ("abc\n" -> ["abc", ""]).
     # That empty trailing line is "where the cursor sits next", not a rendered row.
     if lines[-1] == "":
