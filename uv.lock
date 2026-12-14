@@ -1414,15 +1414,15 @@ wheels = [
 
 [[package]]
 name = "pytest-testmon"
-version = "2.3.0"
+version = "2.4.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "coverage" },
     { name = "pytest" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/10/c5/12ad97c49648f24768449822c5b032f87215060efa8c0cb214a1464d46d0/pytest_testmon-2.3.0.tar.gz", hash = "sha256:7bcd50afce305393edc6b530ee77a61c91949efafe0c54f799f12fe3da999623", size = 24373, upload-time = "2026-11-02T13:07:10.334Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f6/12/7b5800cdfa1397ef9c3101542d46ac1f61819decbad9d9d1e556835330e3/pytest_testmon-2.4.0.tar.gz", hash = "sha256:26eda5ad567b1f961c46f1479db8128fe1a0dacf11ffda3ae9c5782329694558", size = 27519, upload-time = "2026-11-25T13:41:51.846Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/1b/f1/0312fca79f6695ce17426e8d30df0c4c2f6efa297094ea6fd81fe7a257b4/pytest_testmon-2.3.0-py3-none-any.whl", hash = "sha256:fd541506efa483e5a217e6cc5c07c73b382619c218d1ed4ffa80584c34defd77", size = 26512, upload-time = "2026-11-02T13:07:09.07Z" },
+    { url = "https://files.pythonhosted.org/packages/f1/8a/8efde7a2497631e2a43c0891e1d2a3a962cd052c45c68f823705413da406/pytest_testmon-2.4.0-py3-none-any.whl", hash = "sha256:a7ff9a89d6472edb8af4f062623f13c256e3e6e24194cf403e6f45790c456637", size = 29656, upload-time = "2026-11-25T13:41:50.706Z" },
 ]
 
 [[package]]
