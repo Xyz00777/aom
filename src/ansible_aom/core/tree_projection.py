@@ -1493,6 +1493,16 @@ class TreeProjection:
             self._preflight_task_counts[key] = cached
         return cached
 
+    def known_task_total(self) -> int:
+        """Combine planned and observed task counts separately for each play."""
+        return sum(
+            max(
+                self._preflight_task_count(definition) if definition is not None else 0,
+                len(runtime.tasks) if runtime is not None else 0,
+            )
+            for runtime, definition in self._ordered_plays()
+        )
+
     def _count_visible_tasks_per_play(self, lines: list[TreeLine]) -> dict[str, int]:
         """Count visible tasks per play in lines."""
         play_visible: dict[str, int] = {}
