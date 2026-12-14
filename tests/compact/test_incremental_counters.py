@@ -13,6 +13,7 @@ from unittest.mock import MagicMock
 
 from ansible_aom.compact.format import count_completed_tasks
 from ansible_aom.compact.renderer import CompactRenderer
+from ansible_aom.core.models import PlayDefinition, TaskDefinition
 
 
 def _task_start(uuid: str, ts: str = "2026-05-11T10:00:00Z") -> dict:
@@ -50,6 +51,49 @@ def _renderer() -> CompactRenderer:
     r._colorize = False
     r._display = MagicMock()
     return r
+
+
+def test_footer_keeps_upcoming_play_tasks_after_runtime_growth() -> None:
+    renderer = _renderer()
+    renderer.set_definitions(
+        [
+            PlayDefinition(
+                id=play_id,
+                name=play_id,
+                hosts="all",
+                resolved_hosts=["web1"],
+                tasks=[
+                    TaskDefinition(
+                        name=name,
+                        role=None,
+                        tags=[],
+                        play_id=play_id,
+                        play_order=order,
+                        task_order=index,
+                    )
+                    for index, name in enumerate(names)
+                ],
+            )
+            for order, (play_id, names) in enumerate(
+                [("p1", ["T-u1"]), ("p2", ["Later A", "Later B"])]
+            )
+        ]
+    )
+    renderer.update_state(
+        {
+            "_event": "v2_playbook_on_play_start",
+            "_timestamp": "2026-05-11T09:59:59Z",
+            "play": {"id": "p1", "name": "p1"},
+        }
+    )
+    for task_id in ("u1", "u2", "u3"):
+        renderer.update_state(_task_start(task_id))
+        renderer.update_state(_runner_ok(task_id, ["web1"]))
+
+    renderer._last_panel_compute_time = 0.0
+    renderer.tick()
+
+    assert "3/5 tasks" in renderer._display.update.call_args.args[0]
 
 
 class TestIncrementalCounters:

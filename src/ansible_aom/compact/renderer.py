@@ -357,14 +357,6 @@ class CompactRenderer:
         # caches when the underlying RunState revision changes, so the
         # same instance can survive across renders and quiet gaps.
         self._projection: TreeProjection | None = None
-        # Cache for ``count_total_tasks(self._definitions)`` — a pure function
-        # of the preflight definitions (plus any dynamically grafted
-        # ``include_tasks`` children, which bump ``RunState._tree_revision``).
-        # Stored as ``(revision, value)`` and recomputed only when the
-        # revision advances, so the O(all-preflight-tasks) walk stops running
-        # on every render. ``-1`` never matches a real revision, forcing the
-        # first read to compute.
-        self._count_total_tasks_cache: tuple[int, int] = (-1, 0)
         # HS-2: incremental task counters. The format-layer functions
         # ``count_completed_tasks`` / ``count_total_tasks_seen`` walked
         # the full state on every render — fine for handle_completion
@@ -784,24 +776,6 @@ class CompactRenderer:
         estimated = prior is not None and not prior.exact_match and prior_total > effective_base
         return total, estimated
 
-    def _cached_count_total_tasks(self) -> int:
-        """``count_total_tasks(self._definitions)`` memoised on the tree revision.
-
-        The preflight total only changes when definitions are (re)assigned or
-        a dynamic ``include_tasks`` grafts children — both bump
-        ``RunState._tree_revision``. Keying the cache on that revision keeps
-        the O(all-preflight-tasks) walk off the per-render hot path while
-        staying correct across grafts. Falls back to a plain compute when no
-        state is attached yet.
-        """
-        state = self._state
-        revision = getattr(state, "_tree_revision", -1) if state is not None else -1
-        cached_revision, cached_value = self._count_total_tasks_cache
-        if cached_revision != revision:
-            cached_value = count_total_tasks(self._definitions)
-            self._count_total_tasks_cache = (revision, cached_value)
-        return cached_value
-
     def _render_status_panel(self) -> None:
         """Compute and push the current panel (status bar + tree + hosts).
 
@@ -898,8 +872,13 @@ class CompactRenderer:
             for path, start in self._running_task_starts.values():
                 add_in_flight(self._estimate, progress, path, now_wall - start)
             remaining_seconds = project_remaining(self._estimate, progress)
+        # Share the tree's per-play accounting. A whole-run max lets runtime
+        # growth in one play swallow planned tasks in a different play.
+        if self._projection is None or self._projection._state is not self._state:
+            self._projection = TreeProjection.from_run_state(self._state)
+        projection = self._projection
         base_total = max(
-            self._cached_count_total_tasks(),
+            projection.known_task_total(),
             self._tasks_seen,
             self._tasks_completed,
         )
@@ -923,12 +902,6 @@ class CompactRenderer:
         )
 
         # --- Regions 2 & 3: tree + host rows -------------------------------
-        # HS-3: reuse the cached projection between renders. The
-        # projection refreshes its own revision-aware caches when the
-        # underlying RunState shape changes.
-        if self._projection is None or self._projection._state is not self._state:
-            self._projection = TreeProjection.from_run_state(self._state)
-        projection = self._projection
         cols, rows = shutil.get_terminal_size((80, 24))
         # Budget the *whole* panel against the terminal height, not just
         # the tree. An over-tall panel scrolls the screen on every
@@ -1166,7 +1139,10 @@ class CompactRenderer:
         # which can be smaller than the runtime-announced count
         # (dynamic include_tasks). User-reported `30/4 tasks` regression.
         base_total = (
-            count_total_tasks_seen(self._definitions, self._state)
+            max(
+                count_total_tasks_seen(self._definitions, self._state),
+                TreeProjection.from_run_state(self._state).known_task_total(),
+            )
             if self._state
             else count_total_tasks(self._definitions)
         )
